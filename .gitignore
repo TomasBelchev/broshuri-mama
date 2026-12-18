@@ -1,0 +1,13 @@
+.gradle/
+.kotlin/
+build/
+app/build/
+local.properties
+keystore/
+*.keystore
+*.jks
+*.apk
+.idea/
+*.iml
+app/src/test/resources/fixtures/
+test-data/
