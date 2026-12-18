@@ -32,14 +32,22 @@ class Item(
     val validTo: String? = null,
     val size: String? = null, // разфасовка от сайта, напр. „250 g“
     val group: String? = null, // група от сайта, когато няма група на КЗП
+    val cardOnly: Boolean = false, // цената е само с Kaufland Card
+    val extra: String? = null, // описание от сайта - само за търсене и вид
+    val pctOnly: Int = 0, // оферта без цена, само „-44%“ (price = 0)
 ) {
     val displayName: String = Names.display(name)
-    val searchName: String = Names.normalize(name)
-    val onPromo: Boolean get() = promo > 0 && promo < price
-    val current: Double get() = if (onPromo) promo else price
-    val discountPct: Int get() = if (onPromo) Math.round((price - promo) / price * 100).toInt() else 0
+    val searchName: String = Names.normalize(if (extra != null) "$name $extra" else name)
+    val onPromo: Boolean get() = (promo > 0 && promo < price) || pctOnly > 0
+    val hasPrice: Boolean get() = pctOnly == 0 && price > 0
+    val current: Double get() = if (promo > 0 && promo < price) promo else price
+    val discountPct: Int get() = when {
+        pctOnly > 0 -> pctOnly
+        onPromo -> Math.round((price - promo) / price * 100).toInt()
+        else -> 0
+    }
     val unit: Qty? = Units.forItem(if (size != null) "$name $size" else name, cat)
-    val unitPrice: Double? get() = unit?.let { current / it.amount }
+    val unitPrice: Double? get() = if (!hasPrice) null else unit?.let { current / it.amount }
     val key: String get() = "${chain.name}|$code"
 }
 
@@ -47,16 +55,21 @@ object Fmt {
     private val bg = Locale("bg", "BG")
     fun eur(v: Double) = String.format(bg, "%.2f €", v)
 
+    /** Цената за показване: „1,53 €“ или „-44% с Kaufland Card“ за оферта без цена. */
+    fun price(i: Item): String =
+        if (i.pctOnly > 0) "-${i.pctOnly}%" + (if (i.cardOnly) " с Kaufland Card" else "") else eur(i.current)
+
     private fun dm(iso: String) = iso.substring(8, 10) + "." + iso.substring(5, 7)
 
     /** „от брошурата, до 20.12“ (или „от 18.12 до 24.12“ за бъдещи оферти). */
     fun brochure(i: Item, today: String): String? {
         if (!i.fromSite) return null
         val from = i.validFrom; val to = i.validTo
+        val head = if (i.cardOnly) "от брошурата, с Kaufland Card" else "от брошурата"
         return when {
-            from != null && from > today && to != null -> "от брошурата, от ${dm(from)} до ${dm(to)}"
-            to != null -> "от брошурата, до ${dm(to)}"
-            else -> "от брошурата"
+            from != null && from > today && to != null -> "$head, от ${dm(from)} до ${dm(to)}"
+            to != null -> "$head, до ${dm(to)}"
+            else -> head
         }
     }
     fun unit(i: Item): String? {
@@ -196,6 +209,7 @@ object Search {
     fun words(query: String) = Names.normalize(query).trim().split(' ').filter { it.length >= 2 }
 
     private val order = compareBy<Item>(
+        { if (it.hasPrice) 0 else 1 }, // оферти без цена - най-отдолу
         { when (it.unit?.kind) { UnitKind.KG, UnitKind.L -> 0; UnitKind.PCS -> 1; null -> 2 } },
         { it.unitPrice ?: it.current },
     )
@@ -253,7 +267,8 @@ object Search {
 
     class Summary(val best: Item, val perChain: List<Item>, val byUnit: Boolean)
 
-    fun summary(results: List<Item>): Summary? {
+    fun summary(all: List<Item>): Summary? {
+        val results = all.filter { it.hasPrice } // без цена не участват в „Най-евтино“
         if (results.isEmpty()) return null
         val withUnit = results.filter { it.unitPrice != null }
         val pool: List<Item>
@@ -374,7 +389,8 @@ object Tsv {
             fun c(x: String?) = (x ?: "").replace('\t', ' ').replace('\n', ' ')
             w.write(
                 "${i.chain.name}\t${i.code}\t${i.cat}\t${i.price}\t${i.promo}\t${c(i.name)}" +
-                    "\t${if (i.fromSite) "S" else ""}\t${c(i.validFrom)}\t${c(i.validTo)}\t${c(i.size)}\t${c(i.group)}\n",
+                    "\t${if (i.fromSite) "S" else ""}\t${c(i.validFrom)}\t${c(i.validTo)}\t${c(i.size)}\t${c(i.group)}" +
+                    "\t${if (i.cardOnly) "C" else ""}\t${c(i.extra)}\t${i.pctOnly}\n",
             )
         }
         w.flush()
@@ -388,6 +404,7 @@ object Tsv {
         Item(
             chain, f[1], f[5], f[2].toIntOrNull() ?: 0, f[3].toDoubleOrNull() ?: return@mapNotNull null, f[4].toDoubleOrNull() ?: 0.0,
             fromSite = o(6) == "S", validFrom = o(7), validTo = o(8), size = o(9), group = o(10),
+            cardOnly = o(11) == "C", extra = o(12), pctOnly = o(13)?.toIntOrNull() ?: 0,
         )
     }.toList()
 }

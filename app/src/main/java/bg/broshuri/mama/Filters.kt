@@ -38,7 +38,8 @@ object Types {
         Domain(
             setOf(70, 71), listOf("кафе", "coffee", "nescaf", "jacobs", "espresso", "еспресо"),
             listOf(
-                t("3 в 1", "3 в 1", "3в1", "3 в1", "3in1", "3 in 1", "2 в 1", "2в1", "2in1", "2 in 1"),
+                t("3 в 1", "3 в 1", "3в1", "3 в1", "3в 1", "3in1", "3 in 1"),
+                t("2 в 1", "2 в 1", "2в1", "2 в1", "2в 1", "2in1", "2 in 1"),
                 t("Разтворимо", "разтворим", "instant", "инстант", "нескафе"),
                 t("Мляно", "мляно", "мл кафе", "ground"),
                 t("На зърна", "на зърна", "зърна", "зърно", "beans", "кафе зърна"),
@@ -253,8 +254,8 @@ data class Filters(
         }
         return when (sort) {
             SortBy.UNIT -> out // търсенето вече е подредено по цена за кг/л
-            SortBy.PRICE -> out.sortedBy { it.current }
-            SortBy.DISCOUNT -> out.sortedWith(compareBy({ -it.discountPct }, { it.current }))
+            SortBy.PRICE -> out.sortedWith(compareBy({ if (it.hasPrice) 0 else 1 }, { it.current }))
+            SortBy.DISCOUNT -> out.sortedWith(compareBy({ -it.discountPct }, { if (it.hasPrice) 0 else 1 }, { it.current }))
         }
     }
 

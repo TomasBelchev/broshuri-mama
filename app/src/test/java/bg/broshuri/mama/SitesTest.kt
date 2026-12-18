@@ -114,3 +114,76 @@ class MinorKindTest {
         assertEquals("1", Search.search(l, "кафе").last().code)
     }
 }
+
+/** Регресия 18.12: Jacobs/Nescafe 2в1 и 3в1 от Kaufland не излизаха (цена само с Kaufland Card, следваща седмица). */
+class Kaufland1218Test {
+    private val today = LocalDate.of(2026, 12, 18)
+
+    @Test
+    fun coffee3in1() {
+        val res = javaClass.classLoader!!.getResourceAsStream("fixtures/kaufland_oferti_1218.html.gz")
+        org.junit.Assume.assumeTrue("няма локален fixture", res != null)
+        val html = GZIPInputStream(res!!).bufferedReader(Charsets.UTF_8).readText()
+        val k = Sites.parseKaufland(html)
+        println("Kaufland 18.12: ${k.size} оферти, само с Kaufland Card: ${k.count { it.cardOnly }}")
+        val jac = k.first { it.code == "20829786" }
+        assertEquals("Jacobs Разтворимо кафе, 2 в 1 или 3 в 1", jac.name)
+        assertEquals(setOf("Разтворимо", "3 в 1", "2 в 1"), Types.typesOf(jac).toSet())
+        assertEquals(0.16, jac.promo, 1e-9); assertEquals(0.22, jac.price, 1e-9)
+        assertEquals("2026-12-21", jac.validFrom)
+        val nes = k.first { it.code == "20129247" }
+        assertTrue(nes.cardOnly)
+        assertEquals(1.53, nes.promo, 1e-9); assertEquals(2.76, nes.price, 1e-9)
+        assertTrue("3 в 1" in Types.typesOf(nes) && "2 в 1" in Types.typesOf(nes))
+        assertEquals("от брошурата, с Kaufland Card, от 21.12 до 27.12", Fmt.brochure(nes, today.toString()))
+        assertTrue(nes.searchName.contains("10 бр"))          // описанието е в търсенето
+        assertFalse(nes.displayName.contains("Цена с"))
+
+        // показват се (почват до 7 дни), търсене „кафе“ -> вид „3 в 1“ -> Jacobs и Nescafe
+        val all = Merge.merge(emptyList(), k, today)
+        assertTrue(all.any { it.code == "20829786" })
+        assertTrue(Merge.merge(emptyList(), k, LocalDate.of(2026, 12, 10)).none { it.code == "20829786" }) // по-рано от 7 дни - не
+        val bi = Brands.build(all)
+        val kafe = Search.search(all, "кафе")
+        val f = Facets.of(kafe, bi)
+        println("кафе: ВИД ${f.types}")
+        assertTrue(f.types.any { it.first == "3 в 1" } && f.types.any { it.first == "2 в 1" })
+        val three = Filters(types = setOf("3 в 1")).apply(kafe, bi)
+        println("кафе + 3 в 1: ${three.map { "${it.displayName} ${Fmt.eur(it.current)} ${Fmt.brochure(it, today.toString())}" }}")
+        assertTrue(three.any { it.name.startsWith("Jacobs") } && three.any { it.name.startsWith("Nescafe") })
+        assertTrue(three.all { "3 в 1" in Types.typesOf(it) })
+        // TSV запазва новите полета
+        val back = Tsv.read(java.io.StringReader(java.io.StringWriter().also { Tsv.write(listOf(nes), it) }.toString())).single()
+        assertTrue(back.cardOnly); assertEquals(nes.extra, back.extra)
+    }
+}
+
+class PctOnlyTest {
+    @Test
+    fun offerWithoutPrice() {
+        val html = """<script>window.SSR['x'] = {"component":"OfferTemplate","props":{"offerData":{"cycles":[{"categories":[
+            {"displayName":"Кафе аромати","offers":[
+              {"klNr":"1","title":"Nescafe","subtitle":"Разтворимо кафе 3в1\n10 бр.","loyaltyDiscount":44,"label":"none","dateFrom":"2026-12-21","dateTo":"2026-12-27","unit":"80 - 170 г"},
+              {"klNr":"2","title":"Jacobs","subtitle":"Разтворимо кафе 3 в 1","price":0.16,"formattedOldPrice":"0,22 €","discount":27,"dateFrom":"2026-12-21","dateTo":"2026-12-27","unit":"15 г"}
+            ]}]}]}}};</script>"""
+        val k = Sites.parseKaufland(html)
+        val nes = k.first { it.code == "1" }
+        assertEquals(44, nes.pctOnly); assertTrue(nes.cardOnly); assertFalse(nes.hasPrice)
+        assertEquals("-44% с Kaufland Card", Fmt.price(nes))
+        assertEquals(44, nes.discountPct); assertTrue(nes.onPromo)
+        val today = LocalDate.of(2026, 12, 18)
+        assertEquals("от брошурата, с Kaufland Card, от 21.12 до 27.12", Fmt.brochure(nes, today.toString()))
+        val all = Merge.merge(emptyList(), k, today)
+        val r = Search.search(all, "кафе")
+        assertEquals(listOf("2", "1"), r.map { it.code }) // без цена - след тези с цена
+        assertEquals("2", Search.summary(r)!!.best.code) // и не е в „Най-евтино“
+        assertEquals("2", Filters(sort = SortBy.PRICE).apply(r, Brands.build(all)).first().code)
+        // запис/четене
+        val back = Tsv.read(java.io.StringReader(java.io.StringWriter().also { Tsv.write(listOf(nes), it) }.toString())).single()
+        assertEquals(44, back.pctOnly)
+        // слято с КЗП: процентът се смята върху цената от КЗП
+        val kzp = listOf(Item(Chain.KAUFLAND, "0001", "Nescafe 3в1", 0, 3.00, 0.0))
+        val m = Merge.merge(kzp, k, today).first { it.code == "0001" }
+        assertEquals(1.68, m.promo, 1e-9); assertTrue(m.hasPrice)
+    }
+}

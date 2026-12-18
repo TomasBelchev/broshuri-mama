@@ -23,7 +23,10 @@ object Sites {
     private fun JSONObject.str(k: String): String? = if (has(k) && !isNull(k)) optString(k).takeIf { it.isNotBlank() } else null
     private fun JSONObject.dbl(k: String): Double? = if (has(k) && !isNull(k)) optDouble(k).takeIf { !it.isNaN() && it > 0 } else null
 
-    private fun round2(v: Double) = Math.round(v * 100) / 100.0
+    fun round2(v: Double) = Math.round(v * 100) / 100.0
+
+    /** Текст за търсене: без HTML и нови редове. */
+    fun clean(s: String) = s.replace(Regex("<[^>]+>"), " ").replace(Regex("&[a-z]+;"), " ").replace(Regex("\\s+"), " ").trim()
 
     // ---------------- Lidl ----------------
 
@@ -64,10 +67,12 @@ object Sites {
             val badgeText = (0 until (badges?.length() ?: 0)).joinToString(" ") { badges!!.optJSONObject(it)?.optString("text").orEmpty() }
             val dates = lidlDates(badgeText, today)
             val group = g.optJSONObject("keyfacts")?.str("wonCategoryPrimary")?.substringAfterLast('/')
+            val desc = g.optJSONObject("keyfacts")?.str("description")?.let { clean(it) }
             val regular = if (old != null && old > price) old else price
             out += Item(
                 Chain.LIDL, code, title, 0, regular, if (old != null && old > price) price else 0.0,
                 fromSite = true, validFrom = dates?.first, validTo = dates?.second ?: today.plusDays(6).toString(), size = size, group = group, // без дата: до седмица
+                extra = desc,
             )
         }
         return LidlPage(out, root.optInt("numFound", out.size), arr.length())
@@ -121,21 +126,31 @@ object Sites {
                 val offers = cat.optJSONArray("offers") ?: continue
                 for (o in 0 until offers.length()) {
                     val of = offers.getJSONObject(o)
-                    val price = of.dbl("price") ?: continue
+                    // цена само с Kaufland Card (около 500 оферти): взимаме я и го пишем на картата
+                    val cardPrice = num(of.str("loyaltyFormattedPrice"))
+                    val card = of.dbl("price") == null && cardPrice != null && cardPrice > 0
+                    // съвсем без цена, само „-44%“: пазим я като оферта с процент
+                    val pctOnly = if (of.dbl("price") == null && !card) {
+                        maxOf(of.optInt("discount", 0), of.optInt("loyaltyDiscount", 0)).takeIf { it in 1..90 } ?: 0
+                    } else 0
+                    val price = of.dbl("price") ?: cardPrice?.takeIf { it > 0 } ?: if (pctOnly > 0) 0.0 else continue
                     val code = of.str("klNr") ?: of.str("offerId") ?: continue
                     if (!seen.add(code)) continue
-                    val head = of.str("title") ?: of.str("detailTitle")
+                    val dt = of.str("detailTitle")?.takeUnless { it.startsWith("Цена с") }
+                    val head = of.str("title") ?: dt
                     val sub = of.str("subtitle")?.split('\n')?.map { it.trim() }?.filter { it.isNotEmpty() }?.joinToString(", ")
                     val name = listOfNotNull(head, sub).joinToString(" ").replace(Regex("\\s+"), " ").trim()
                     if (name.isEmpty()) continue
-                    var old = num(of.str("formattedOldPrice"))
-                    val disc = of.optInt("discount", 0)
-                    if (old == null && disc in 1..90) old = round2(price / (1 - disc / 100.0))
+                    val extra = listOfNotNull(dt, of.str("detailDescription")).joinToString(" ").let { clean(it) }.ifEmpty { null }
+                    var old = if (pctOnly > 0) null else if (card) num(of.str("loyaltyFormattedOldPrice")) else num(of.str("formattedOldPrice"))
+                    val disc = if (card) of.optInt("loyaltyDiscount", 0) else of.optInt("discount", 0)
+                    if (old == null && disc in 1..90 && price > 0) old = round2(price / (1 - disc / 100.0))
                     val promo = old != null && old > price
                     out += Item(
                         Chain.KAUFLAND, code, name, 0, if (promo) old!! else price, if (promo) price else 0.0,
                         fromSite = true, validFrom = of.str("dateFrom"), validTo = of.str("dateTo"),
-                        size = of.str("unit"), group = group.ifEmpty { null },
+                        size = of.str("unit"), group = group.ifEmpty { null }, extra = extra, pctOnly = pctOnly,
+                        cardOnly = card || (pctOnly > 0 && of.optInt("loyaltyDiscount", 0) > 0 && of.optInt("discount", 0) == 0),
                     )
                 }
             }
@@ -150,7 +165,8 @@ object Merge {
 
     fun merge(kzp: List<Item>, site: List<Item>, today: LocalDate): List<Item> {
         val t = today.toString()
-        val live = site.filter { it.validTo == null || it.validTo >= t }
+        val soon = today.plusDays(7).toString() // оферти, които почват до 7 дни, се показват с „от 21.12“
+        val live = site.filter { (it.validTo == null || it.validTo >= t) && (it.validFrom == null || it.validFrom <= soon) }
         val index = HashMap<String, Int>()
         kzp.forEachIndexed { i, it -> index.putIfAbsent("${it.chain}|${norm(it.code)}", i) }
         val out = kzp.toMutableList()
@@ -161,12 +177,14 @@ object Merge {
             if (hit != null && hit !in replaced) {
                 val k = kzp[hit]
                 val promo = when {
+                    s.pctOnly > 0 -> Sites.round2(k.price * (100 - s.pctOnly) / 100.0) // процент върху цената от КЗП
                     s.current < k.price -> s.current // цената от брошурата
                     else -> k.promo
                 }
                 out[hit] = Item(
                     k.chain, k.code, s.name, k.cat, k.price, promo,
                     fromSite = true, validFrom = s.validFrom, validTo = s.validTo, size = s.size, group = null,
+                    cardOnly = s.cardOnly, extra = s.extra,
                 )
                 replaced += hit
             } else if (hit == null) {

@@ -51,7 +51,8 @@ class FiltersTest {
         val b = Brands.build(list)
         val r = Search.search(list, "кафе")
         val only = Filters(types = setOf("3 в 1")).apply(r, b)
-        assertEquals(setOf("1", "2", "3"), only.map { it.code }.toSet())
+        assertEquals(setOf("1", "2"), only.map { it.code }.toSet())
+        assertEquals(setOf("3"), Filters(types = setOf("2 в 1")).apply(r, b).map { it.code }.toSet())
         assertFalse(Types.typesOf(list[5]).contains("3 в 1")) // шампоанът не е кафе
         assertEquals(setOf("5"), Filters(types = setOf("Разтворимо")).apply(r, b).map { it.code }.toSet())
         val wj = Watch("кафе", Filters(types = setOf("3 в 1")))

@@ -544,8 +544,8 @@ fun ItemCard(i: Item, starred: Boolean, onStar: () -> Unit) {
                 Text(i.displayName, fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold, color = Ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(6.dp))
                 FlowRow(verticalArrangement = Arrangement.Center) {
-                    Text(Fmt.eur(i.current), color = if (i.onPromo) PromoRed else Ink, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-                    if (i.onPromo) {
+                    Text(Fmt.price(i), color = if (i.onPromo) PromoRed else Ink, fontSize = if (i.hasPrice) 30.sp else 26.sp, fontWeight = FontWeight.Bold)
+                    if (i.onPromo && i.hasPrice) {
                         Spacer(Modifier.width(12.dp))
                         Text("вместо ", color = Ink2, fontSize = 20.sp, modifier = Modifier.align(Alignment.CenterVertically))
                         Text(Fmt.eur(i.price), color = Ink2, fontSize = 20.sp, textDecoration = TextDecoration.LineThrough,
@@ -843,7 +843,7 @@ fun WatchCard(w: Watch, vm: MainVm) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(end = 12.dp)) {
                         ChainLabel(p.chain)
                         Spacer(Modifier.width(10.dp))
-                        Text("${p.displayName}: ${Fmt.eur(p.promo)} (-${p.discountPct}%)", fontSize = 20.sp, lineHeight = 26.sp, color = Ink,
+                        Text("${p.displayName}: ${Fmt.price(p)}" + if (p.hasPrice) " (-${p.discountPct}%)" else "", fontSize = 20.sp, lineHeight = 26.sp, color = Ink,
                             maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }

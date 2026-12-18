@@ -11,8 +11,8 @@ android {
         applicationId = "bg.broshuri.mama"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "4.0"
+        versionCode = 5
+        versionName = "4.1"
         // адрес за проверка на нова версия; за тест на емулатора: -PupdateUrl=http://10.0.2.2:8765/latest.json
         val updateUrl = (project.findProperty("updateUrl") as String?)
             ?: "https://api.github.com/repos/TomasBelchev/broshuri-mama/releases/latest"

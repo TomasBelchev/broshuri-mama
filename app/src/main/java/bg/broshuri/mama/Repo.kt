@@ -88,10 +88,22 @@ class Repo(ctx: Context) {
     /** Състояние на офертите от сайта: "ok;дата;брой" или "fail;дата". */
     fun siteStatus(c: Chain): String? = prefs.getString("site_${c.name}", null)
 
+    /**
+     * Кога да теглим пак офертите: всеки нов ден, след 12 часа, а в деня на новата седмица
+     * (Lidl - понеделник, Kaufland - четвъртък) и след 3 часа - сайтът сменя офертите през деня.
+     */
+    private fun siteDue(c: Chain, today: String): Boolean {
+        val p = siteStatus(c)?.split(';') ?: return true
+        if (p[0] != "ok" || p.getOrNull(1) != today) return true
+        val age = System.currentTimeMillis() - (p.getOrNull(3)?.toLongOrNull() ?: 0L)
+        val weekStart = if (c == Chain.LIDL) java.time.DayOfWeek.MONDAY else java.time.DayOfWeek.THURSDAY
+        val hours = if (today().dayOfWeek == weekStart) 3 else 12
+        return age > hours * 3_600_000L
+    }
+
     private fun refreshSite(c: Chain, force: Boolean): Boolean {
         val today = today().toString()
-        val st = siteStatus(c)
-        if (!force && st != null && st.startsWith("ok;$today")) return false
+        if (!force && !siteDue(c, today)) return false
         return try {
             val items = when (c) {
                 Chain.LIDL -> fetchLidl()
@@ -103,7 +115,7 @@ class Repo(ctx: Context) {
             tmp.writer(Charsets.UTF_8).use { Tsv.write(items, it) }
             val f = siteFile(c)
             if (!tmp.renameTo(f)) { f.delete(); tmp.renameTo(f) }
-            prefs.edit().putString("site_${c.name}", "ok;$today;${items.size}").apply()
+            prefs.edit().putString("site_${c.name}", "ok;$today;${items.size};${System.currentTimeMillis()}").apply()
             true
         } catch (e: Exception) {
             prefs.edit().putString("site_${c.name}", "fail;$today").apply()
@@ -200,7 +212,7 @@ object Notifier {
         val msgs = LinkedHashMap<String, String>() // ключ -> текст
         for (i in items) {
             if (i.onPromo && i.key in fav) {
-                msgs["${i.key}|${i.promo}"] = "${i.displayName} е в промоция в ${i.chain.label}: ${Fmt.eur(i.promo)} (-${i.discountPct}%)" + until(i)
+                msgs["${i.key}|${i.promo}"] = "${i.displayName} е в промоция в ${i.chain.label}: ${Fmt.price(i)}" + (if (i.pctOnly > 0) "" else " (-${i.discountPct}%)") + until(i)
             }
         }
         val watches = repo.watches
@@ -212,7 +224,7 @@ object Notifier {
             val more = if (promos.size > 1) " и още ${promos.size - 1}" else ""
             val what = if (w.filters.isEmpty) "„${w.word}“" else "„${w.word}“ (${w.filters.describe(bi)})"
             msgs["kw|${w.id.hashCode()}|${best.key}|${best.promo}"] =
-                "$what: ${best.displayName} в ${best.chain.label}: ${Fmt.eur(best.promo)} (-${best.discountPct}%)${until(best)}$more"
+                "$what: ${best.displayName} в ${best.chain.label}: ${Fmt.price(best)}${if (best.pctOnly > 0) "" else " (-${best.discountPct}%)"}${until(best)}$more"
         }
         val old = repo.notified
         repo.notified = msgs.keys // спрелите промоции отпадат, за да се съобщят пак, ако се върнат
