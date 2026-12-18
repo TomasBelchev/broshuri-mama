@@ -11,8 +11,13 @@ android {
         applicationId = "bg.broshuri.mama"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "3.0"
+        versionCode = 4
+        versionName = "4.0"
+        // адрес за проверка на нова версия; за тест на емулатора: -PupdateUrl=http://10.0.2.2:8765/latest.json
+        val updateUrl = (project.findProperty("updateUrl") as String?)
+            ?: "https://api.github.com/repos/TomasBelchev/broshuri-mama/releases/latest"
+        buildConfigField("String", "UPDATE_URL", "\"$updateUrl\"")
+        manifestPlaceholders["cleartext"] = updateUrl.startsWith("http://").toString()
     }
     buildTypes {
         release {
@@ -27,7 +32,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     testOptions { unitTests.isReturnDefaultValues = true }
 }
 

@@ -245,6 +245,7 @@ object Notifier {
 class RefreshWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val repo = Repo(applicationContext)
+        runCatching { Updater.notifyIfNew(applicationContext) } // тихо: малка заявка, при грешка нищо
         try {
             val r = repo.refresh()
             if (r.updated) Notifier.notifyFavorites(applicationContext, repo, r.items)

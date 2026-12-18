@@ -58,6 +58,13 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.AlertDialog
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import java.io.File
 import androidx.compose.material3.Text
 import androidx.compose.material3.Typography
 import androidx.compose.material3.lightColorScheme
@@ -119,8 +126,72 @@ class MainVm(app: Application) : AndroidViewModel(app) {
         return lines + "Billa: само цените от КЗП (брошурата им е картинка)"
     }
 
+    // ---- самообновяване ----
+    var update by mutableStateOf<UpdateInfo?>(null); private set
+    var downloading by mutableStateOf<Float?>(null); private set // 0..1, -1 = без размер
+    var readyApk by mutableStateOf<File?>(null); private set
+    var needInstallPermission by mutableStateOf(false)
+    private val uprefs = app.getSharedPreferences("mama", android.content.Context.MODE_PRIVATE)
+
+    private fun checkUpdateAuto() {
+        viewModelScope.launch {
+            val u = withContext(Dispatchers.IO) { runCatching { Updater.check(getApplication(), auto = true) }.getOrNull() }
+            if (u != null && uprefs.getString("update_later", null) != LocalDate.now().toString()) update = u
+        }
+    }
+
+    fun checkUpdateManual() {
+        viewModelScope.launch {
+            message = "Проверявам за нова версия…"
+            val r = withContext(Dispatchers.IO) { runCatching { Updater.check(getApplication(), auto = false) } }
+            message = when {
+                r.isFailure -> "Няма връзка с GitHub. Опитайте пак по-късно."
+                r.getOrNull() == null -> "Имате най-новата версия (${Updater.currentName()})."
+                else -> { update = r.getOrNull(); null }
+            }
+        }
+    }
+
+    fun updateLater() {
+        update = null
+        uprefs.edit().putString("update_later", LocalDate.now().toString()).apply()
+    }
+
+    fun startUpdate() {
+        val u = update ?: return
+        update = null
+        downloading = 0f
+        viewModelScope.launch {
+            val r = withContext(Dispatchers.IO) {
+                runCatching {
+                    Updater.download(getApplication(), u) { p ->
+                        viewModelScope.launch(Dispatchers.Main) { downloading = p }
+                    }
+                }
+            }
+            downloading = null
+            r.onSuccess { readyApk = it; installIfAllowed() }
+                .onFailure { message = "Обновяването не стана. Опитайте пак по-късно." }
+        }
+    }
+
+    /** Пуска инсталатора; ако Android още не позволява - показва обяснение. */
+    fun installIfAllowed() {
+        val f = readyApk ?: return
+        if (Updater.canInstall(getApplication())) {
+            needInstallPermission = false
+            runCatching { Updater.install(getApplication(), f) }.onFailure { message = "Не можах да отворя инсталатора." }
+            readyApk = null
+        } else {
+            needInstallPermission = true
+        }
+    }
+
+    fun cancelInstall() { needInstallPermission = false; readyApk = null }
+
     init {
         RefreshWorker.schedule(app, repo.allowMobile)
+        checkUpdateAuto()
         viewModelScope.launch {
             val loaded = withContext(Dispatchers.IO) { repo.load().let { it to Brands.build(it) } }
             items = loaded.first; brands = loaded.second
@@ -241,6 +312,88 @@ fun App(startTab: Int, vm: MainVm = viewModel()) {
             }
             BottomBar(tab) { tab = it }
         }
+    }
+    UpdateDialogs(vm)
+}
+
+@Composable
+fun UpdateDialogs(vm: MainVm) {
+    val ctx = LocalContext.current
+    // след връщане от настройките „неизвестни приложения“ - продължаваме
+    val owner = LocalLifecycleOwner.current
+    DisposableEffect(owner) {
+        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME && vm.readyApk != null) vm.installIfAllowed() }
+        owner.lifecycle.addObserver(obs)
+        onDispose { owner.lifecycle.removeObserver(obs) }
+    }
+    vm.update?.let { u ->
+        val metered = remember(u) { Updater.isMetered(ctx) }
+        AlertDialog(
+            onDismissRequest = { vm.updateLater() },
+            title = { Text("Има нова версия ${u.versionName}", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Ink) },
+            text = {
+                Column {
+                    Text("Обнови сега? Отнема около минута.", fontSize = 22.sp, color = Ink)
+                    if (metered) {
+                        Spacer(Modifier.height(8.dp))
+                        val mb = String.format(java.util.Locale("bg"), "%.1f", u.sizeBytes / 1_000_000.0)
+                        Text("Внимание: ще се изтеглят около $mb MB по мобилни данни.", fontSize = 20.sp, color = PromoRed)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { vm.startUpdate() }, modifier = Modifier.heightIn(min = 60.dp).widthIn(min = 120.dp)) {
+                    Text("Да", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { vm.updateLater() }, modifier = Modifier.heightIn(min = 60.dp), border = BorderStroke(2.dp, Green)) {
+                    Text("По-късно", fontSize = 22.sp, color = Green)
+                }
+            },
+            containerColor = Color.White,
+        )
+    }
+    vm.downloading?.let { p ->
+        AlertDialog(
+            onDismissRequest = {},
+            properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
+            title = { Text("Изтеглям новата версия…", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Ink) },
+            text = {
+                Column {
+                    if (p >= 0) {
+                        LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth().height(12.dp), color = Green)
+                        Spacer(Modifier.height(10.dp))
+                        Text("${(p * 100).toInt()}%", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Ink)
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(12.dp), color = Green)
+                    }
+                }
+            },
+            confirmButton = {},
+            containerColor = Color.White,
+        )
+    }
+    if (vm.needInstallPermission) {
+        AlertDialog(
+            onDismissRequest = { vm.cancelInstall() },
+            title = { Text("Още една стъпка", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Ink) },
+            text = {
+                Text("Android трябва да позволи на „Брошури“ да инсталира новата версия. Включете „Разрешаване от този източник“ и се върнете тук.",
+                    fontSize = 22.sp, lineHeight = 30.sp, color = Ink)
+            },
+            confirmButton = {
+                Button(onClick = { runCatching { ctx.startActivity(Updater.unknownSourcesIntent(ctx)) } }, modifier = Modifier.heightIn(min = 60.dp)) {
+                    Text("Отвори настройките", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { vm.cancelInstall() }, modifier = Modifier.heightIn(min = 60.dp), border = BorderStroke(2.dp, Green)) {
+                    Text("Отказ", fontSize = 20.sp, color = Green)
+                }
+            },
+            containerColor = Color.White,
+        )
     }
 }
 
@@ -647,6 +800,10 @@ fun FavoritesScreen(vm: MainVm) {
             )
         }
         item { BigButton("Обнови цените сега", Icons.Filled.Refresh, outlined = true) { vm.refresh() } }
+        item {
+            Text("Версия на приложението: ${Updater.currentName()}", style = MaterialTheme.typography.bodyMedium)
+        }
+        item { BigButton("Провери за нова версия", Icons.Filled.Refresh, outlined = true) { vm.checkUpdateManual() } }
         item {
             Column {
                 Text("Оферти от сайтовете на веригите:", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
