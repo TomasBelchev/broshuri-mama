@@ -66,7 +66,7 @@ class SitesTest {
 
     @Test
     fun mergeWithKzp() {
-        val zip = File("test-data/kzp.zip")
+        val zip = File(System.getProperty("kzp.zip").orEmpty().ifEmpty { "test-data/kzp.zip" })
         org.junit.Assume.assumeTrue(zip.exists())
         val kzp = zip.inputStream().use { KzpParser.parseZip(it) }
         val site = lidlAll() + Sites.parseKaufland(fx("kaufland_oferti.html.gz"))

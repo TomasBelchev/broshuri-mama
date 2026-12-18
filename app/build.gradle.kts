@@ -38,7 +38,7 @@ android {
 
 tasks.withType<Test> {
     testLogging { showStandardStreams = true; events("passed", "failed") }
-    systemProperty("kzp.zip", System.getProperty("kzp.zip") ?: "")
+    systemProperty("kzp.zip", System.getProperty("kzp.zip") ?: rootProject.file("test-data/kzp.zip").path)
 }
 
 dependencies {
